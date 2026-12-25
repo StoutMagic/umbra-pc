@@ -1,0 +1,86 @@
+# Genera Umbra.exe (Windows, portátil, sin internet).
+# Sube a tu repositorio: umbra_pc.html en la raíz y este archivo en .github/workflows/exe.yml
+name: Generar EXE
+on:
+  workflow_dispatch:
+  push:
+    paths: [umbra_pc.html, .github/workflows/exe.yml]
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Preparar el proyecto
+        shell: bash
+        run: |
+          mkdir pc
+          cat > pc/package.json <<'FIN'
+          {
+            "name": "umbra",
+            "version": "1.0.0",
+            "description": "Umbra",
+            "author": "A Stouthead Game Experience",
+            "main": "main.js",
+            "devDependencies": {
+              "electron": "31.7.7",
+              "electron-builder": "24.13.3",
+              "three": "0.128.0",
+              "@fontsource/im-fell-english": "5"
+            },
+            "build": {
+              "appId": "com.stouthead.umbra",
+              "productName": "Umbra",
+              "files": ["main.js", "index.html"],
+              "win": { "target": "portable" },
+              "portable": { "artifactName": "Umbra.exe" }
+            }
+          }
+          FIN
+          cat > pc/preparar.js <<'FIN'
+          // mete la librería 3D y la tipografía dentro del HTML
+          const fs = require('fs');
+          let h = fs.readFileSync('../umbra_pc.html', 'utf8');
+          const three = fs.readFileSync('node_modules/three/build/three.min.js', 'utf8');
+          const fuente = fs.readFileSync('node_modules/@fontsource/im-fell-english/files/im-fell-english-latin-400-normal.woff2').toString('base64');
+          h = h.replace(/<script src="https:\/\/cdnjs[^"]+"><\/script>/, () => '<script>' + three + '</script>');
+          h = h.replace(/<link href="https:\/\/fonts[^>]+>/, () => "<style>@font-face{font-family:'IM Fell English';src:url(data:font/woff2;base64," + fuente + ") format('woff2')}</style>");
+          if (/<(script|link)[^>]+(src|href)="https?:/.test(h.replace(three, ''))) throw new Error('Quedan archivos que dependen de internet');
+          fs.writeFileSync('index.html', h);
+          FIN
+          cat > pc/main.js <<'FIN'
+          const { app, BrowserWindow, Menu } = require('electron');
+          app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+          app.commandLine.appendSwitch('ignore-gpu-blocklist');
+          if (!app.requestSingleInstanceLock()) app.quit();
+          else app.whenReady().then(() => {
+            Menu.setApplicationMenu(null);
+            const w = new BrowserWindow({ width: 1280, height: 720, show: false, backgroundColor: '#000000', title: 'Umbra' });
+            const js = c => { if (!w.isDestroyed()) w.webContents.executeJavaScript(c, true).catch(() => {}); };
+            w.maximize();
+            w.loadFile('index.html');
+            w.once('ready-to-show', () => w.show());
+            w.webContents.once('did-finish-load', () => js('document.documentElement.requestFullscreen()'));
+            w.webContents.on('before-input-event', (e, i) => { if (i.type === 'keyDown' && i.key === 'F11') { e.preventDefault(); js('girar()'); } });
+            // el ratón queda capturado sin tener que hacer clic
+            const reloj = setInterval(() => { if (!w.isDestroyed() && w.isFocused()) js('window.autocaptura && window.autocaptura()'); }, 700);
+            w.on('closed', () => clearInterval(reloj));
+          });
+          app.on('window-all-closed', () => app.quit());
+          FIN
+      - name: Instalar herramientas
+        run: npm install
+        working-directory: pc
+      - name: Empaquetar
+        working-directory: pc
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          node preparar.js
+          npx electron-builder --win portable --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Umbra-PC
+          path: pc/dist/Umbra.exe
